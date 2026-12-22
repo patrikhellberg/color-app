@@ -1,0 +1,4 @@
+allowBuilds:
+  # These ship their binaries as optional platform packages, so their install scripts are not needed.
+  esbuild: false
+  workerd: false

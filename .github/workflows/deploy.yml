@@ -1,0 +1,81 @@
+# Checks and deploys the app to Cloudflare Workers with wrangler: a preview version per PR
+# (https://pr-<number>-<worker>.<subdomain>.workers.dev), and production
+# (https://color.hellberg.io) on every push to main. Needs the secret CLOUDFLARE_API_TOKEN and
+# the variable CLOUDFLARE_ACCOUNT_ID.
+name: Deploy
+
+on:
+  # Runs against the PR merged into its base, so it also catches breakage from changes that
+  # landed on the base since the branch was cut
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: ${{ github.event_name == 'pull_request' && 'preview' || 'production' }}
+      url: ${{ steps.deploy.outputs.url }}
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+      WRANGLER_SEND_METRICS: 'false'
+      # The Worker's custom domain, attached by hand in Cloudflare, so wrangler's output doesn't list it.
+      PRODUCTION_URL: https://color.hellberg.io
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Reads the pnpm version from packageManager in package.json
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      # Wrangler writes what it deployed (the URLs) to this file as JSON lines; runner.temp isn't
+      # available in the job's env, so it's set here.
+      - run: echo "WRANGLER_OUTPUT_FILE_PATH=$RUNNER_TEMP/wrangler-output.json" >> "$GITHUB_ENV"
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - run: pnpm build
+
+      - name: Upload a preview version
+        if: github.event_name == 'pull_request'
+        env:
+          PR_NUMBER: ${{ github.event.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        # A new Worker has to be created by a deploy before versions can be uploaded. Its first deploy
+        # only reaches workers.dev (a custom domain is attached by hand later), so a PR may create it.
+        run: |
+          upload() {
+            pnpm exec wrangler versions upload --preview-alias "pr-$PR_NUMBER" --message "PR $PR_NUMBER at $HEAD_SHA" 2>&1 | tee "$RUNNER_TEMP/upload.log"
+            return "${PIPESTATUS[0]}"
+          }
+          if ! upload; then
+            grep -q "Worker that does not yet exist" "$RUNNER_TEMP/upload.log" || exit 1
+            echo "::notice::The Worker doesn't exist yet, so this PR creates it with a first deploy (workers.dev only)."
+            pnpm exec wrangler deploy --message "First deploy, from PR $PR_NUMBER at $HEAD_SHA"
+            upload
+          fi
+      - name: Deploy to production
+        if: github.event_name == 'push'
+        run: pnpm exec wrangler deploy --message "$GITHUB_SHA"
+
+      - name: Report the URL
+        id: deploy
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            url=$(jq -r 'select(.type == "version-upload") | .preview_alias_url // .preview_url // empty' "$WRANGLER_OUTPUT_FILE_PATH" | tail -1)
+          else
+            url=$PRODUCTION_URL
+            workers_dev=$(jq -r 'select(.type == "deploy") | .targets[]? | select(startswith("https://"))' "$WRANGLER_OUTPUT_FILE_PATH" | head -1)
+          fi
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+          echo "Deployed to $url" >> "$GITHUB_STEP_SUMMARY"
+          if [ -n "${workers_dev:-}" ]; then echo "Also at $workers_dev" >> "$GITHUB_STEP_SUMMARY"; fi
