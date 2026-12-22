@@ -6,7 +6,7 @@ A simple application that allows for setting the color of your screen.
 
 ## Development
 
-A Vite + React app. Requires Node 24 and pnpm.
+A Vite + React app. Requires Node 26 and pnpm.
 
 ```sh
 pnpm install
