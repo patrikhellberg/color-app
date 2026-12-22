@@ -1,0 +1,19 @@
+// Cloudflare Workers config: an assets-only Worker (no script) that serves the built app.
+// Only CI deploys it (.github/workflows/deploy.yml).
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "color-app",
+  "compatibility_date": "2026-12-22",
+  "assets": {
+    "directory": "./dist",
+    // The app is a single page without routes, so unknown URLs answer 404.
+    "not_found_handling": "none",
+    "html_handling": "auto-trailing-slash",
+  },
+  "workers_dev": true,
+  "preview_urls": true,
+  // `wrangler dev` (local only) serves on 4301, next to Vite's 4300.
+  "dev": {
+    "port": 4301,
+  },
+}
